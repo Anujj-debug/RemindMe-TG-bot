@@ -1,3 +1,8 @@
 node_modules/
 .env
-data/reminders.json
+.env.*
+!.env.example
+data/*.json
+data/*.tmp
+dist/
+*.log
