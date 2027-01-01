@@ -1,36 +1,48 @@
-import { Telegraf } from "telegraf";
-import dotenv from "dotenv";
+import dotenv from "dotenv"
+import { Telegraf } from "telegraf"
+import { commands, notify, register } from "./commands"
+import { Scheduler } from "./services/scheduler"
+import { Store } from "./storage"
 
-dotenv.config();
+dotenv.config({ quiet: true })
 
-const token = process.env.BOT_TOKEN;
+async function main() {
+  const token = process.env.BOT_TOKEN?.trim()
+  if (!token) throw new Error("Missing token")
+  const store = new Store()
+  await store.init()
+  const bot = new Telegraf(token)
+  const drain = register(bot, store)
+  const scheduler = new Scheduler(store, (job, late) => notify(bot, store, job, late))
+  bot.catch(() => console.error("Telegram update failed."))
+  await bot.telegram.setMyCommands(commands, { scope: { type: "all_private_chats" } })
 
-if (!token) {
-    throw new Error("Bot token is missing");
+  let stopping = false
+  function shutdown() {
+    stopping = true
+    try { bot.stop() } catch {
+      // A signal can arrive while Telegraf is still deleting its webhook.
+      if (!finished) setTimeout(shutdown, 100).unref()
+    }
+  }
+  let finished = false
+  process.once("SIGINT", shutdown)
+  process.once("SIGTERM", shutdown)
+  try {
+    await bot.launch({ allowedUpdates: ["message","callback_query"] }, () => {
+      console.log("RemindMe starting long polling.")
+      scheduler.start()
+    })
+  } finally {
+    finished = true
+    await scheduler.stop()
+    await drain()
+    await store.flush()
+    if (stopping) console.log("RemindMe stopped.")
+  }
 }
 
-const bot = new Telegraf(token);
-
-bot.start((ctx) => {
-    console.log(ctx.from);
-    console.log(ctx.chat);
-    console.log(ctx.message);
-
-    ctx.reply(`Welcome to RemindMe, ${ctx.from.first_name}!`);
-});
-
-bot.command("help", (ctx) => {
-    ctx.reply("Here are the available commands:\n/start\n/help\n/about");
-});
-bot.command("about", (ctx) => {
-    ctx.reply("RemindMe is your personal Telegram reminder assistant.");
-});
-
-bot.on("text", (ctx) => {
-    const message = ctx.message.text;
-
-    ctx.reply(`You said: ${message}`);
-});
-bot.launch();
-
-console.log("Bot is running...");
+main().catch(() => {
+  console.error("Bot stopped. Check BOT_TOKEN, data files, connectivity and other polling instances.")
+  process.exitCode = 1
+})
